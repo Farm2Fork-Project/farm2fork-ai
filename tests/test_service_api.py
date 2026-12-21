@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 import torch
@@ -41,6 +43,34 @@ def test_health_reports_an_untrained_model_honestly(make_client):
     assert body["qualityModel"] == "untrained"
     assert body["qualityModelVersion"].endswith("-untrained")
     assert body["priceMethod"] == "official_wholesale"
+
+
+def test_health_responds_while_quality_inference_is_running(make_client, monkeypatch):
+    from crop_grading.service.grading import QualityGrader
+
+    started, finish = Event(), Event()
+    original = QualityGrader.grade
+
+    def paused_grade(self, image, crop):
+        started.set()
+        assert finish.wait(timeout=10)
+        return original(self, image, crop)
+
+    monkeypatch.setattr(QualityGrader, "grade", paused_grade)
+    with make_client() as client, ThreadPoolExecutor(max_workers=2) as pool:
+        quality = pool.submit(
+            client.post,
+            "/predict/quality",
+            files={"image": ("mango.jpg", _jpeg(), "image/jpeg")},
+            data={"crop": "mango"},
+        )
+        try:
+            assert started.wait(timeout=5)
+            health = pool.submit(client.get, "/health")
+            assert health.result(timeout=2).status_code == 200
+        finally:
+            finish.set()
+        assert quality.result(timeout=5).status_code == 200
 
 
 def test_quality_prediction_is_labelled_untrained_without_weights(make_client):
