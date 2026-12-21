@@ -15,11 +15,13 @@ the X-Internal-Token header.
 from __future__ import annotations
 
 import hmac
+from asyncio import Semaphore
 from contextlib import asynccontextmanager
 from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from crop_grading.constants import SUPPORTED_GRADE_CROPS
@@ -39,6 +41,7 @@ async def lifespan(app: FastAPI):
     settings = ServiceSettings.from_env()
     app.state.settings = settings
     app.state.prices = OfficialPrices(settings.official_prices_path)
+    app.state.quality_inference_slot = Semaphore(1)
     try:
         app.state.grader = QualityGrader(settings)
         app.state.grader_error = None
@@ -173,7 +176,9 @@ async def predict_quality(
         )
 
     try:
-        prediction = grader.grade(data, crop)
+        # Keep CPU inference off the event loop and limit it to one request per worker.
+        async with request.app.state.quality_inference_slot:
+            prediction = await run_in_threadpool(grader.grade, data, crop)
     except InvalidImageError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 

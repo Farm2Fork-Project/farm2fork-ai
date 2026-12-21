@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -61,6 +62,40 @@ def test_invalid_threshold_fails_loudly(tmp_path):
     weights.write_bytes(b"x")
     with pytest.raises(CropMatchError):
         CropMatchChecker.load(weights, 1.5)
+
+
+def test_loaded_checker_releases_text_tower_after_preparing_prompts(monkeypatch, tmp_path):
+    import open_clip
+
+    class TinyClip(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.text_tower = torch.nn.Identity()
+            self.visual = torch.nn.Identity()
+
+        def encode_text(self, tokens):
+            return self.text_tower(tokens)
+
+        def encode_image(self, images):
+            return self.visual(images)
+
+    released = []
+
+    def create(*_args, **_kwargs):
+        model = TinyClip()
+        released.append(weakref.ref(model.text_tower))
+        return model, None, lambda _image: torch.tensor([1.0, 0.0])
+
+    def tokenize(prompts):
+        return torch.tensor([[1.0, 0.0] if "wheat" in p else [0.0, 1.0] for p in prompts])
+
+    monkeypatch.setattr(open_clip, "create_model_and_transforms", create)
+    monkeypatch.setattr(open_clip, "get_tokenizer", lambda _name: tokenize)
+    weights = tmp_path / "weights.safetensors"
+    weights.touch()
+    checker = CropMatchChecker.load(weights, 0.5)
+    assert checker.probability(_image(), "wheat") > 0.99
+    assert released[0]() is None
 
 
 @pytest.fixture()

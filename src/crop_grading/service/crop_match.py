@@ -114,7 +114,11 @@ class CropMatchChecker:
                 rows.append(mean / mean.norm())
             embeddings = torch.stack(rows)
 
+        # Prompts are fixed. Keep only the image tower and the encoded prompts
+        # after startup. CLIP.encode_image(normalize=False) delegates to visual.
+        visual = model.visual
+
         def encode(image: Image.Image) -> torch.Tensor:
-            return model.encode_image(preprocess(image.convert("RGB")).unsqueeze(0))
+            return visual(preprocess(image.convert("RGB")).unsqueeze(0))
 
         return cls(encode, tuple(names), embeddings, min_probability)
