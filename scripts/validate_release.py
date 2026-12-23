@@ -32,6 +32,7 @@ def validate() -> dict:
         "validation": "local-artifacts-only",
         "qualityModel": grader.status,
         "qualityModelVersion": grader.version,
+        "mangoModelVersion": grader.mango_grader.version if grader.mango_grader else None,
         "photoCheck": "enabled",
         "trainedCrops": list(grader.trained_crops),
         "weightsSha256": digest(settings.checkpoint_path),

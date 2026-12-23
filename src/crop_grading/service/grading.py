@@ -26,6 +26,7 @@ from crop_grading.data.transforms import build_eval_transforms
 from crop_grading.models.conditioned_model import CropConditionedGradeModel
 from crop_grading.models.multitask_model import CropGradingModel
 from crop_grading.service.crop_match import CropMatchChecker, CropMatchError
+from crop_grading.service.mango import MangoGrader, MangoModelError
 from crop_grading.service.photo_reference import (
     PhotoReference,
     PhotoReferenceError,
@@ -63,6 +64,7 @@ class GradePrediction:
     crop_match: float | None
     # Set when the grade must not be shown: the farmer retakes or grades manually.
     review_reason: str | None
+    model_version: str
 
     @property
     def needs_review(self) -> bool:
@@ -152,6 +154,14 @@ class QualityGrader:
             except CropMatchError as exc:
                 raise ModelUnavailableError(str(exc)) from exc
 
+        # Optional in the same way: replaces the general model for mango only.
+        self.mango_grader: MangoGrader | None = None
+        if settings.mango_model_dir is not None and "mango" in settings.trained_crops:
+            try:
+                self.mango_grader = MangoGrader.load(settings.mango_model_dir)
+            except MangoModelError as exc:
+                raise ModelUnavailableError(str(exc)) from exc
+
         prefix = "grade-cond" if self._conditioned else "grade-only"
         default_version = f"{prefix}-{config.model.backbone}-{digest}"
 
@@ -189,9 +199,17 @@ class QualityGrader:
                     similarity = self.photo_reference.similarity(F.normalize(features, dim=1)[0])
             probs = F.softmax(logits, dim=1)[0]
 
+        threshold, version, usable = self.confidence_threshold, self.version, None
+        if crop == "mango" and self.mango_grader is not None:
+            # Similarity above is still reported: clients refuse grades without it.
+            with self._lock:
+                mango = self.mango_grader.grade(image)
+            probs, usable = mango.probabilities, mango.usable
+            threshold, version = self.mango_grader.floor, self.mango_grader.version
+
         best = int(torch.argmax(probs).item())
         confidence = float(probs[best].item())
-        low_confidence = confidence < self.confidence_threshold
+        low_confidence = confidence < threshold
         return GradePrediction(
             grade=GRADE_CLASSES[best],
             confidence=round(confidence, 4),
@@ -199,12 +217,18 @@ class QualityGrader:
             low_confidence=low_confidence,
             photo_similarity=None if similarity is None else round(similarity, 4),
             crop_match=None if crop_match is None else round(crop_match, 4),
-            review_reason=self._review_reason(similarity, low_confidence, crop_match),
+            review_reason=self._review_reason(similarity, low_confidence, crop_match, usable),
+            model_version=version,
         )
 
     def _review_reason(
-        self, similarity: float | None, low_confidence: bool, crop_match: float | None
+        self,
+        similarity: float | None,
+        low_confidence: bool,
+        crop_match: float | None,
+        usable: bool | None = None,
     ) -> str | None:
+        """`usable` is the mango grader's own photo check, or None for the general model."""
         # Preview output never becomes an actionable farmer recommendation.
         if self.status != MODEL_STATUS_TRAINED:
             return REVIEW_UNTRAINED_MODEL
@@ -216,7 +240,8 @@ class QualityGrader:
             return REVIEW_CROP_MISMATCH
         if self.photo_reference is None or similarity is None:
             return REVIEW_PHOTO_CHECK_UNAVAILABLE
-        if similarity < self.photo_reference.min_similarity:
+        familiar = similarity >= self.photo_reference.min_similarity if usable is None else usable
+        if not familiar:
             return REVIEW_UNFAMILIAR_PHOTO
         if low_confidence:
             return REVIEW_LOW_CONFIDENCE

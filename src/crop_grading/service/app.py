@@ -84,6 +84,9 @@ class HealthResponse(BaseModel):
     cropCheck: Literal["enabled", "disabled"] = Field(
         description="Whether the photo is checked to show the selected crop."
     )
+    mangoModelVersion: str | None = Field(
+        description="Version of the separate mango grader, or None when it is off."
+    )
     trainedCrops: list[str]
     priceModelVersion: str
     priceMethod: Literal["official_wholesale"]
@@ -98,6 +101,9 @@ def health(request: Request) -> HealthResponse:
         qualityModelVersion=grader.version if grader else None,
         photoCheck="enabled" if grader and grader.photo_reference else "unavailable",
         cropCheck="enabled" if grader and grader.crop_matcher else "disabled",
+        mangoModelVersion=(
+            grader.mango_grader.version if grader and grader.mango_grader else None
+        ),
         trainedCrops=list(request.app.state.settings.trained_crops),
         priceModelVersion=request.app.state.prices.version,
         priceMethod="official_wholesale",
@@ -194,7 +200,7 @@ async def predict_quality(
         photoSimilarity=prediction.photo_similarity,
         cropMatch=prediction.crop_match,
         modelStatus=grader.status,
-        modelVersion=grader.version,
+        modelVersion=prediction.model_version,
     )
 
 

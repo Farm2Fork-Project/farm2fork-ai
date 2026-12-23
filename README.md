@@ -156,6 +156,7 @@ docker build -t farm2fork-ai . && docker run -p 8000:8000 farm2fork-ai
 | `MODEL_CHECKPOINT` | `models/checkpoints/grade_only_four_crops_dedup_15ep/best_model.pth` (Docker: `/app/models/best_model.pth`) |
 | `MODEL_CONFIG` | `configs/grade_only_four_crops_dedup_15ep.yaml` |
 | `MODEL_TRAINED_CROPS` | `wheat,rice,mango,maize` (drives `cropSupported`) |
+| `MANGO_MODEL_DIR` | unset; folder of the separate mango A–C grader ([docs](docs/mango-grader.md)) |
 | `ALLOW_UNTRAINED_MODEL` | `false` |
 | `AI_SERVICE_TOKEN` | unset; when set, `/predict/*` requires header `X-Internal-Token` |
 | `MAX_IMAGE_BYTES` | `8388608` |

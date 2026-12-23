@@ -41,6 +41,7 @@ class ServiceSettings:
     max_image_bytes: int
     trained_crops: tuple[str, ...] = field(default=DEFAULT_TRAINED_CROPS)
     model_version: str | None = None
+    mango_model_dir: Path | None = None
     environment: str = "development"
 
     def __post_init__(self) -> None:
@@ -93,5 +94,10 @@ class ServiceSettings:
                 else DEFAULT_TRAINED_CROPS
             ),
             model_version=os.environ.get("MODEL_VERSION") or None,
+            mango_model_dir=(
+                _resolve(os.environ["MANGO_MODEL_DIR"])
+                if os.environ.get("MANGO_MODEL_DIR")
+                else None
+            ),
             environment=os.environ.get("APP_ENV", "development").strip().lower(),
         )
