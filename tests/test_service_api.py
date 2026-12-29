@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 import torch
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from crop_grading.models.conditioned_model import CropConditionedGradeModel
 from crop_grading.models.multitask_model import CropGradingModel
@@ -41,6 +44,34 @@ def test_health_reports_an_untrained_model_honestly(make_client):
     assert body["qualityModel"] == "untrained"
     assert body["qualityModelVersion"].endswith("-untrained")
     assert body["priceMethod"] == "official_wholesale"
+
+
+def test_health_responds_while_quality_inference_is_running(make_client, monkeypatch):
+    from crop_grading.service.grading import QualityGrader
+
+    started, finish = Event(), Event()
+    original = QualityGrader.grade
+
+    def paused_grade(self, image, crop):
+        started.set()
+        assert finish.wait(timeout=10)
+        return original(self, image, crop)
+
+    monkeypatch.setattr(QualityGrader, "grade", paused_grade)
+    with make_client() as client, ThreadPoolExecutor(max_workers=2) as pool:
+        quality = pool.submit(
+            client.post,
+            "/predict/quality",
+            files={"image": ("mango.jpg", _jpeg(), "image/jpeg")},
+            data={"crop": "mango"},
+        )
+        try:
+            assert started.wait(timeout=5)
+            health = pool.submit(client.get, "/health")
+            assert health.result(timeout=2).status_code == 200
+        finally:
+            finish.set()
+        assert quality.result(timeout=5).status_code == 200
 
 
 def test_quality_prediction_is_labelled_untrained_without_weights(make_client):
@@ -431,3 +462,82 @@ def test_untrained_preview_always_requires_review(make_client):
     assert body["modelStatus"] == "untrained"
     assert body["needsReview"] is True
     assert body["reviewReason"] == "untrained_model"
+
+
+def _mango_photo(background=(205, 205, 200)) -> bytes:
+    image = Image.new("RGB", (400, 300), background)
+    ImageDraw.Draw(image).ellipse((110, 70, 290, 230), fill=(200, 160, 40))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+@pytest.fixture()
+def mango_env(tmp_path):
+    """A real bundle whose head always answers B, next to a trained general model."""
+    from crop_grading.service.mango import build_model
+
+    general, checkpoint = _grade_only_checkpoint(tmp_path)
+    # The general reference calls every photo unfamiliar; mango uses its own check.
+    reference = _reference_for(general, tmp_path, image=_jpeg(), min_similarity=1.01)
+    model = build_model()
+    torch.nn.init.zeros_(model[2].weight)
+    model[2].bias.data = torch.tensor([0.0, 5.0, 0.0])
+    bundle = tmp_path / "mango"
+    bundle.mkdir()
+    torch.save(model.state_dict(), bundle / "s0.pth")
+    digest = hashlib.sha256((bundle / "s0.pth").read_bytes()).hexdigest()
+    manifest = {"version": "mango-test", "confidenceFloor": 0.75, "weightsSha256": {"s0.pth": digest}}
+    (bundle / "manifest.json").write_text(json.dumps(manifest))
+    return {
+        "MODEL_CHECKPOINT": str(checkpoint),
+        "MODEL_PHOTO_REFERENCE": str(reference),
+        "MANGO_MODEL_DIR": str(bundle),
+    }
+
+
+def test_mango_grader_is_off_by_default(make_client, mango_env):
+    with make_client(**mango_env | {"MANGO_MODEL_DIR": ""}) as client:
+        assert client.get("/health").json()["mangoModelVersion"] is None
+        assert _grade(client, _mango_photo(), "mango")["modelVersion"].startswith("grade-only-")
+
+
+def test_mango_grader_serves_only_mango(make_client, mango_env):
+    with make_client(**mango_env) as client:
+        assert client.get("/health").json()["mangoModelVersion"] == "mango-test"
+        mango = _grade(client, _mango_photo(), "mango")
+        wheat = _grade(client, _mango_photo(), "wheat")
+    assert mango["modelVersion"] == "mango-test"
+    assert mango["qualityGrade"] == "B" and mango["needsReview"] is False
+    assert mango["probabilities"]["D"] == 0
+    assert abs(sum(mango["probabilities"].values()) - 1) < 1e-3
+    assert mango["photoSimilarity"] is not None  # the backend refuses grades without it
+    assert wheat["modelVersion"].startswith("grade-only-")
+    assert wheat["reviewReason"] == "unfamiliar_photo"
+
+
+@pytest.mark.parametrize("photo", [_mango_photo((40, 40, 45)), _mango_photo((230, 110, 120)), _jpeg()])
+def test_mango_grader_refers_unsuitable_photos(make_client, mango_env, photo):
+    with make_client(**mango_env) as client:
+        body = _grade(client, photo, "mango")
+    assert body["needsReview"] is True and body["reviewReason"] == "unfamiliar_photo"
+
+
+def test_mango_grader_refers_unsure_grades(make_client, mango_env):
+    with make_client(**mango_env) as client:
+        client.app.state.grader.mango_grader.floor = 0.999
+        body = _grade(client, _mango_photo(), "mango")
+    assert body["lowConfidence"] is True and body["reviewReason"] == "low_confidence"
+
+
+def test_tampered_mango_weights_disable_grading_not_prices(make_client, mango_env, tmp_path):
+    (tmp_path / "mango" / "s0.pth").write_bytes(b"changed")
+    with make_client(**mango_env) as client:
+        assert client.get("/health").json()["qualityModel"] == "unavailable"
+        response = client.post(
+            "/predict/quality",
+            files={"image": ("p.png", _mango_photo(), "image/png")},
+            data={"crop": "mango"},
+        )
+    assert response.status_code == 503
+    assert "does not match its manifest" in response.json()["detail"]

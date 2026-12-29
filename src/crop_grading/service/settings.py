@@ -41,6 +41,9 @@ class ServiceSettings:
     max_image_bytes: int
     trained_crops: tuple[str, ...] = field(default=DEFAULT_TRAINED_CROPS)
     model_version: str | None = None
+    mango_model_dir: Path | None = None
+    gemini_photo_check: bool = False
+    gemini_api_key: str | None = field(default=None, repr=False)
     environment: str = "development"
 
     def __post_init__(self) -> None:
@@ -51,6 +54,8 @@ class ServiceSettings:
                 raise ValueError("AI_SERVICE_TOKEN is required in production")
             if self.allow_untrained:
                 raise ValueError("ALLOW_UNTRAINED_MODEL must be false in production")
+        if self.gemini_photo_check and not self.gemini_api_key:
+            raise ValueError("GEMINI_API_KEY is required when GEMINI_PHOTO_CHECK is true")
         if self.max_image_bytes <= 0:
             raise ValueError("MAX_IMAGE_BYTES must be positive")
         if not self.trained_crops:
@@ -93,5 +98,12 @@ class ServiceSettings:
                 else DEFAULT_TRAINED_CROPS
             ),
             model_version=os.environ.get("MODEL_VERSION") or None,
+            mango_model_dir=(
+                _resolve(os.environ["MANGO_MODEL_DIR"])
+                if os.environ.get("MANGO_MODEL_DIR")
+                else None
+            ),
+            gemini_photo_check=_env_bool("GEMINI_PHOTO_CHECK", False),
+            gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip() or None,
             environment=os.environ.get("APP_ENV", "development").strip().lower(),
         )
