@@ -15,23 +15,33 @@ the X-Internal-Token header.
 from __future__ import annotations
 
 import hmac
+import logging
 from asyncio import Semaphore
 from contextlib import asynccontextmanager
 from datetime import date
 from typing import Annotated, Literal
 
+import anyio
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from crop_grading.constants import SUPPORTED_GRADE_CROPS
+from crop_grading.service.gemini_check import (
+    TIMEOUT_SECONDS,
+    GeminiPhotoChecker,
+    PhotoCheck,
+)
 from crop_grading.service.grading import (
+    MODEL_STATUS_TRAINED,
     InvalidImageError,
     ModelUnavailableError,
     QualityGrader,
 )
 from crop_grading.service.pricing import OfficialPrices, PriceNotEstimableError
 from crop_grading.service.settings import ServiceSettings
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
@@ -42,6 +52,9 @@ async def lifespan(app: FastAPI):
     app.state.settings = settings
     app.state.prices = OfficialPrices(settings.official_prices_path)
     app.state.quality_inference_slot = Semaphore(1)
+    app.state.gemini = (
+        GeminiPhotoChecker(settings.gemini_api_key) if settings.gemini_photo_check else None
+    )
     try:
         app.state.grader = QualityGrader(settings)
         app.state.grader_error = None
@@ -84,6 +97,9 @@ class HealthResponse(BaseModel):
     cropCheck: Literal["enabled", "disabled"] = Field(
         description="Whether the photo is checked to show the selected crop."
     )
+    geminiPhotoCheck: Literal["enabled", "disabled"] = Field(
+        description="Whether photos are sent to Gemini first. Says nothing about whether it answers."
+    )
     mangoModelVersion: str | None = Field(
         description="Version of the separate mango grader, or None when it is off."
     )
@@ -101,9 +117,8 @@ def health(request: Request) -> HealthResponse:
         qualityModelVersion=grader.version if grader else None,
         photoCheck="enabled" if grader and grader.photo_reference else "unavailable",
         cropCheck="enabled" if grader and grader.crop_matcher else "disabled",
-        mangoModelVersion=(
-            grader.mango_grader.version if grader and grader.mango_grader else None
-        ),
+        geminiPhotoCheck="enabled" if request.app.state.gemini else "disabled",
+        mangoModelVersion=(grader.mango_grader.version if grader and grader.mango_grader else None),
         trainedCrops=list(request.app.state.settings.trained_crops),
         priceModelVersion=request.app.state.prices.version,
         priceMethod="official_wholesale",
@@ -139,11 +154,32 @@ class QualityResponse(BaseModel):
         default=None,
         description="Probability the photo shows the selected crop (None when the check is off).",
     )
+    cropCheckedBy: Literal["gemini", "clip"] | None = Field(
+        default=None, description="Which check looked at the crop, or None when neither ran."
+    )
+    detectedCrop: str | None = Field(
+        default=None, description='Crop Gemini saw, or "other"; None when it did not answer.'
+    )
+    photoProblems: list[str] = Field(
+        default_factory=list, description="Photo problems Gemini saw, as fixed codes."
+    )
     photoSimilarity: float | None = Field(
         description="Similarity to the training photos (higher is more familiar)."
     )
     modelStatus: Literal["trained", "untrained"]
     modelVersion: str
+
+
+async def _gemini_check(app: FastAPI, data: bytes) -> PhotoCheck | None:
+    """Total time limit: the socket timeout alone restarts with every read."""
+    checker: GeminiPhotoChecker | None = app.state.gemini
+    # An untrained model is always referred, so there is nothing to check.
+    if checker is None or app.state.grader.status != MODEL_STATUS_TRAINED:
+        return None
+    with anyio.move_on_after(TIMEOUT_SECONDS):
+        return await anyio.to_thread.run_sync(checker.check, data, abandon_on_cancel=True)
+    logger.warning("Gemini photo check failed: time limit")
+    return None
 
 
 @app.post(
@@ -182,9 +218,12 @@ async def predict_quality(
         )
 
     try:
+        # Outside the slot, so a slow network never holds up other farmers' grading.
+        photo_check = await _gemini_check(request.app, data)
+        extra = () if photo_check is None else (photo_check,)
         # Keep CPU inference off the event loop and limit it to one request per worker.
         async with request.app.state.quality_inference_slot:
-            prediction = await run_in_threadpool(grader.grade, data, crop)
+            prediction = await run_in_threadpool(grader.grade, data, crop, *extra)
     except InvalidImageError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
@@ -199,6 +238,9 @@ async def predict_quality(
         reviewReason=prediction.review_reason,
         photoSimilarity=prediction.photo_similarity,
         cropMatch=prediction.crop_match,
+        cropCheckedBy=prediction.crop_check,
+        detectedCrop=prediction.detected_crop,
+        photoProblems=list(prediction.photo_problems),
         modelStatus=grader.status,
         modelVersion=prediction.model_version,
     )

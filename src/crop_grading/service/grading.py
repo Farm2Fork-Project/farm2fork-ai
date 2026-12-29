@@ -26,6 +26,7 @@ from crop_grading.data.transforms import build_eval_transforms
 from crop_grading.models.conditioned_model import CropConditionedGradeModel
 from crop_grading.models.multitask_model import CropGradingModel
 from crop_grading.service.crop_match import CropMatchChecker, CropMatchError
+from crop_grading.service.gemini_check import PhotoCheck
 from crop_grading.service.mango import MangoGrader, MangoModelError
 from crop_grading.service.photo_reference import (
     PhotoReference,
@@ -65,6 +66,11 @@ class GradePrediction:
     # Set when the grade must not be shown: the farmer retakes or grades manually.
     review_reason: str | None
     model_version: str
+    # Which check looked at the crop: "gemini", "clip", or None when neither ran.
+    crop_check: str | None = None
+    photo_problems: tuple[str, ...] = ()
+    # The crop Gemini saw, or "other"; None when it did not answer.
+    detected_crop: str | None = None
 
     @property
     def needs_review(self) -> bool:
@@ -172,7 +178,10 @@ class QualityGrader:
     def trained_crops(self) -> tuple[str, ...]:
         return self._settings.trained_crops
 
-    def grade(self, image_bytes: bytes, crop: str) -> GradePrediction:
+    def grade(
+        self, image_bytes: bytes, crop: str, photo_check: PhotoCheck | None = None
+    ) -> GradePrediction:
+        """`photo_check` replaces the local crop check; without it that check runs if configured."""
         crop = crop.strip().lower()
         if crop not in self.trained_crops:
             raise ValueError(f"Crop '{crop}' is not supported for grading.")
@@ -184,7 +193,9 @@ class QualityGrader:
             raise InvalidImageError("The upload is not a supported image.") from exc
 
         crop_match = (
-            None if self.crop_matcher is None else self.crop_matcher.probability(image, crop)
+            None
+            if self.crop_matcher is None or photo_check is not None
+            else self.crop_matcher.probability(image, crop)
         )
         tensor = self._transform(image).unsqueeze(0)
         crop_index = torch.tensor([CROP_LABEL_TO_INDEX[crop]])
@@ -217,8 +228,15 @@ class QualityGrader:
             low_confidence=low_confidence,
             photo_similarity=None if similarity is None else round(similarity, 4),
             crop_match=None if crop_match is None else round(crop_match, 4),
-            review_reason=self._review_reason(similarity, low_confidence, crop_match, usable),
+            review_reason=self._review_reason(
+                similarity, low_confidence, crop_match, usable, photo_check, crop
+            ),
             model_version=version,
+            crop_check=(
+                "gemini" if photo_check is not None else None if crop_match is None else "clip"
+            ),
+            photo_problems=() if photo_check is None else photo_check.problems,
+            detected_crop=None if photo_check is None else photo_check.crop,
         )
 
     def _review_reason(
@@ -227,11 +245,19 @@ class QualityGrader:
         low_confidence: bool,
         crop_match: float | None,
         usable: bool | None = None,
+        photo_check: PhotoCheck | None = None,
+        crop: str | None = None,
     ) -> str | None:
         """`usable` is the mango grader's own photo check, or None for the general model."""
         # Preview output never becomes an actionable farmer recommendation.
         if self.status != MODEL_STATUS_TRAINED:
             return REVIEW_UNTRAINED_MODEL
+        # Gemini can only refer a photo; a good answer still faces every check below.
+        if photo_check is not None:
+            if photo_check.crop != crop:
+                return REVIEW_CROP_MISMATCH
+            if not photo_check.usable:
+                return REVIEW_UNFAMILIAR_PHOTO
         if (
             crop_match is not None
             and self.crop_matcher is not None
