@@ -12,6 +12,17 @@ def _photo(surface=(205, 203, 200), fruits=((90, 70, 310, 230),)):
     return image
 
 
+def _checked():
+    """A mango on high-contrast patterned cloth."""
+    image = Image.new("RGB", (400, 300), (230, 110, 120))
+    draw = ImageDraw.Draw(image)
+    for y in range(0, 300, 20):
+        for x in range((y // 20 % 2) * 20, 400, 40):
+            draw.rectangle((x, y, x + 19, y + 19), fill=(40, 60, 150))
+    draw.ellipse((90, 70, 310, 230), fill=(150, 165, 50))
+    return image
+
+
 def test_isolates_one_fruit_and_keeps_its_blemish():
     photo = _photo()
     ImageDraw.Draw(photo).ellipse((180, 130, 220, 170), fill=(40, 30, 25))
@@ -23,11 +34,17 @@ def test_isolates_one_fruit_and_keeps_its_blemish():
     assert pixels[CROP_SIDE // 2, CROP_SIDE // 2].max() < 80
 
 
-def test_refuses_piles_coloured_boxes_and_blank_photos():
+def test_accepts_one_fruit_on_an_even_surface_of_any_colour():
+    for surface in ((40, 40, 45), (230, 110, 120), (190, 110, 40)):
+        fruit = isolate(_photo(surface=surface))
+        assert fruit is not None and fruit.usable
+
+
+def test_refuses_piles_patterned_surfaces_and_blank_photos():
     pile = [(x, y, x + 110, y + 80) for y in range(-30, 300, 62) for x in range(-40, 400, 88)]
     for photo in (
         _photo(fruits=pile),
-        _photo(surface=(190, 110, 40)),
+        _checked(),
         _photo(fruits=()),
         Image.new("RGB", (20, 20)),
     ):

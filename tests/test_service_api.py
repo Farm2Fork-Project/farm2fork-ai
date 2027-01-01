@@ -516,7 +516,26 @@ def test_mango_grader_serves_only_mango(make_client, mango_env):
     assert wheat["reviewReason"] == "unfamiliar_photo"
 
 
-@pytest.mark.parametrize("photo", [_mango_photo((40, 40, 45)), _mango_photo((230, 110, 120)), _jpeg()])
+def _patterned_mango_photo() -> bytes:
+    image = Image.new("RGB", (400, 300), (230, 110, 120))
+    draw = ImageDraw.Draw(image)
+    for y in range(0, 300, 20):
+        for x in range((y // 20 % 2) * 20, 400, 40):
+            draw.rectangle((x, y, x + 19, y + 19), fill=(40, 60, 150))
+    draw.ellipse((110, 70, 290, 230), fill=(200, 160, 40))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("background", [(40, 40, 45), (230, 110, 120)])
+def test_mango_grader_accepts_dark_and_coloured_surfaces(make_client, mango_env, background):
+    with make_client(**mango_env) as client:
+        body = _grade(client, _mango_photo(background), "mango")
+    assert body["reviewReason"] != "unfamiliar_photo"
+
+
+@pytest.mark.parametrize("photo", [_patterned_mango_photo(), _jpeg()], ids=["patterned", "blank"])
 def test_mango_grader_refers_unsuitable_photos(make_client, mango_env, photo):
     with make_client(**mango_env) as client:
         body = _grade(client, photo, "mango")

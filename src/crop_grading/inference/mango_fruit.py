@@ -23,15 +23,8 @@ class Fruit:
 
     @property
     def usable(self) -> bool:
-        """One whole fruit on a plain surface. Piles, boxes and clutter fail."""
-        brightness, colourfulness = self.surface
-        return (
-            0.04 <= self.area <= 0.93
-            and self.fill >= 0.86
-            and self.background_noise <= 14
-            and brightness >= 90
-            and colourfulness <= 70
-        )
+        """One whole fruit on an even surface of any colour. Piles, boxes and clutter fail."""
+        return 0.04 <= self.area <= 0.93 and self.fill >= 0.86 and self.background_noise <= 14
 
 
 def _design(y: np.ndarray, x: np.ndarray) -> np.ndarray:

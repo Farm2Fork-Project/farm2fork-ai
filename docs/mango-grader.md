@@ -5,8 +5,8 @@ maize are unaffected. Leave it unset, or empty, and restart to go back.
 
 ## What it does
 
-1. Isolates one mango from a plain, pale surface. Anything else (piles, boxes, patterned cloth, dark
-   surfaces) returns `needsReview: true` with `unfamiliar_photo`.
+1. Isolates one mango from an even surface of any colour. Piles, boxes, patterned cloth and clutter
+   return `needsReview: true` with `unfamiliar_photo`.
 2. Averages three fine-tuned DINOv2 Small models over four flips. Below 0.75 confidence it returns
    `low_confidence`.
 3. Returns A, B or C. It never returns D; `probabilities.D` is 0.
@@ -23,7 +23,13 @@ reference is missing, mango grades are referred too. The CLIP crop check still a
 | Kaggle freshness photos | 57/178 graded, below the 50% pass mark; 0/78 rotten shown A or B |
 | Supplied pile and box photos | 6/6 referred; the check was tuned on these |
 
-**It missed a release pass mark and is for guided demos only:** one mango on white paper. Accuracy
+**Surface rule relaxed on 2 January 2027.** The limits on surface colour and brightness were removed;
+outline, size and evenness limits stay. On the same saved predictions, Kaggle photos graded rose from
+57/178 to 100/178, with 0/78 rotten still shown A or B, Multan unchanged and 6/6 piles and boxes still
+referred. The rule was chosen on those photos, so this is not a new test pass. 13 of the 50 graded
+Kaggle Fresh photos were C (5 of 20 before).
+
+**It missed a release pass mark and is for guided demos only:** one mango on a plain surface. Accuracy
 on Pakistani farmers' phone photos is unmeasured. Fresh fruit can be graded too low.
 
 ## Use

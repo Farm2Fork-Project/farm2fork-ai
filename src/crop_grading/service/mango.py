@@ -1,8 +1,8 @@
-"""Optional mango A-C grader: one whole mango on a plain, pale surface.
+"""Optional mango A-C grader: one whole mango on an even surface.
 
 Off unless MANGO_MODEL_DIR is set. It grades the isolated fruit with an average
-of fine-tuned DINOv2 Small models and never returns D. Piles, boxes, patterned
-cloth and dark surfaces are referred for a retake. Accuracy on farmers' phone
+of fine-tuned DINOv2 Small models and never returns D. Piles, boxes and
+patterned cloth are referred for a retake. Accuracy on farmers' phone
 photos is unmeasured; see docs/mango-grader.md.
 """
 
@@ -33,7 +33,7 @@ class MangoModelError(RuntimeError):
 @dataclass(frozen=True)
 class MangoResult:
     probabilities: torch.Tensor  # A, B, C, D; D is always 0
-    usable: bool  # one whole fruit on a plain, pale surface
+    usable: bool  # one whole fruit on an even surface
 
 
 def build_model() -> torch.nn.Module:
